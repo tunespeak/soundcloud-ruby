@@ -63,11 +63,13 @@ client = SoundCloud.new({
   :redirect_uri  => YOUR_REDIRECT_URI,
 })
 
-redirect client.authorize_url()
-# the user should be redirected to "https://soundcloud.com/connect?client_id=YOUR_CLIENT_ID&response_type=code&redirect_uri=YOUR_REDIRECT_URI"
+# keep the verifier and state (for example in the session) until the callback
+code_verifier = SoundCloud::PKCE.verifier
+redirect client.authorize_url(:state => state, :code_challenge => SoundCloud::PKCE.challenge(code_verifier))
+# the user should be redirected to "https://secure.soundcloud.com/authorize?response_type=code&client_id=YOUR_CLIENT_ID&redirect_uri=YOUR_REDIRECT_URI&code_challenge=CODE_CHALLENGE&code_challenge_method=S256&state=STATE"
 # after granting access he will be redirected back to YOUR_REDIRECT_URI
-# in your respective handler you can build an exchange token from the transmitted code
-client.exchange_token(:code => params[:code])
+# in your respective handler verify state, then exchange the transmitted code
+client.exchange_token(:code => params[:code], :code_verifier => code_verifier)
 ```
 
 #### OAuth2 refresh token flow, upload a track and print its link
@@ -146,13 +148,16 @@ present and:
 
 * `refresh_token`, `client_id` and `client_secret` is present.
 * `client_id`, `client_secret`, `username`, and `password` is present
-* `client_id`, `client_secret`, `redirect_uri`, and `code` is present
+* `client_id`, `client_secret`, `redirect_uri`, `code`, and `code_verifier` is present
+
+Calling it with only `client_id` and `client_secret` requests an app token with
+the client credentials grant. `SoundCloud.new` does not do this on its own.
 
 #### SoundCloud#authorize_url(options={})
-Stores the passed options except for `state` and `display` and return an
-authorize url. The `client_id` and `redirect_uri` options need to present to
-generate the authorize url. The `state` and `display` options can be used to
-set the parameters accordingly in the authorize url.
+Stores the passed options except for `state`, `display`, `scope`, and
+`code_challenge` and return an authorize url. The `client_id` and
+`redirect_uri` options need to present to generate the authorize url. Pass
+`code_challenge` (see `SoundCloud::PKCE`) to add the S256 PKCE challenge.
 
 #### SoundCloud#get, SoundCloud#post, SoundCloud#put, SoundCloud#delete, SoundCloud#head
 These methods expose all available HTTP methods. They all share the signature

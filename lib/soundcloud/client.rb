@@ -6,8 +6,9 @@ module SoundCloud
     USER_AGENT            = "SoundCloud Ruby Wrapper #{SoundCloud::VERSION}"
     CLIENT_ID_PARAM_NAME  = :client_id
     API_SUBHOST           = 'api'
-    AUTHORIZE_PATH        = '/connect'
-    TOKEN_PATH            = '/oauth2/token'
+    AUTH_SUBHOST          = 'secure'
+    AUTHORIZE_PATH        = '/authorize'
+    TOKEN_PATH            = '/oauth/token'
     DEFAULT_OPTIONS       = {
       :site              => 'soundcloud.com',
       :on_exchange_token => lambda {}
@@ -18,7 +19,7 @@ module SoundCloud
 
     def initialize(options={})
       store_options(options)
-      if access_token.nil? && (options_for_refresh_flow_present? || options_for_credentials_flow_present? || options_for_code_flow_present? || client_secret)
+      if access_token.nil? && (options_for_refresh_flow_present? || options_for_credentials_flow_present? || options_for_code_flow_present?)
         exchange_token
       end
       raise ArgumentError, "At least a client_id or an access_token must be present" if client_id.nil? && access_token.nil?
@@ -96,24 +97,33 @@ module SoundCloud
       [API_SUBHOST, host].join('.')
     end
 
+    def auth_host
+      [AUTH_SUBHOST, host].join('.')
+    end
+
     def authorize_url(options={})
-      additional_params = [:display, :state, :scope].map do |param_name|
-        value = options.delete(param_name)
-        "#{param_name}=#{CGI.escape value}" unless value.nil?
-      end.compact.join("&")
+      params = { :response_type => 'code', :client_id => client_id }
+      code_challenge = options.delete(:code_challenge)
+      additional_params = [:display, :state, :scope].to_h { |param_name| [param_name, options.delete(param_name)] }.compact
       store_options(options)
-      "https://#{host}#{AUTHORIZE_PATH}?response_type=code&client_id=#{client_id}&redirect_uri=#{CGI.escape(redirect_uri)}&#{additional_params}"
+      params[:redirect_uri] = redirect_uri
+      params.merge!(:code_challenge => code_challenge, :code_challenge_method => 'S256') if code_challenge
+      params.merge!(additional_params)
+      "https://#{auth_host}#{AUTHORIZE_PATH}?#{URI.encode_www_form(params)}"
     end
 
     def exchange_token(options={})
       store_options(options)
       raise ArgumentError, 'client_id and client_secret is required to retrieve an access_token' if client_id.nil? || client_secret.nil?
 
+      request_options = {}
       params = if options_for_code_flow_present?
+        raise ArgumentError, 'code_verifier is required to exchange an authorization code' if @options[:code_verifier].nil?
         {
           :grant_type => 'authorization_code',
           :redirect_uri => @options[:redirect_uri],
-          :code => @options[:code],
+          :code => @options.delete(:code),
+          :code_verifier => @options.delete(:code_verifier),
         }
       elsif options_for_refresh_flow_present?
         {
@@ -127,14 +137,20 @@ module SoundCloud
           :username => @options[:username],
           :password => @options[:password],
         }
-      elsif client_secret
-        { :grant_type => 'client_credentials' }
       end
 
-      params.merge!(:client_id => client_id, :client_secret => client_secret)
+      if params
+        params.merge!(:client_id => client_id, :client_secret => client_secret)
+      else
+        params = { :grant_type => 'client_credentials' }
+        request_options[:basic_auth] = { :username => client_id, :password => client_secret }
+      end
 
       response = handle_response(false) {
-        self.class.post("https://#{api_host}#{TOKEN_PATH}", :query => params)
+        self.class.post("https://#{auth_host}#{TOKEN_PATH}", request_options.merge(
+          :body => params,
+          :headers => { 'Accept' => 'application/json; charset=utf-8' }
+        ))
       }
 
       @options.merge!(:access_token => response.access_token, :refresh_token => response.refresh_token)

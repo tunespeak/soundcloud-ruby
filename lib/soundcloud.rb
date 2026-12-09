@@ -5,6 +5,7 @@ require 'uri'
 require 'soundcloud/array_response_wrapper'
 require 'soundcloud/client'
 require 'soundcloud/hash_response_wrapper'
+require 'soundcloud/pkce'
 require 'soundcloud/response_error'
 require 'soundcloud/version'
 

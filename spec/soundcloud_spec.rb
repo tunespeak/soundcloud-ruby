@@ -139,24 +139,35 @@ describe SoundCloud do
     end
 
     describe "#authorize_url" do
+      let(:base_url) { "https://secure.soundcloud.com/authorize?response_type=code&client_id=client&redirect_uri=http%3A%2F%2Fcome.back.to%2Fme" }
+
       it "generates a authorize_url" do
-        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me")).to eq("https://soundcloud.com/connect?response_type=code_and_token&client_id=client&redirect_uri=http://come.back.to/me&")
+        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me")).to eq(base_url)
       end
 
       it "generates a authorize_url and include the passed display parameter" do
-        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :display => "popup")).to eq("https://soundcloud.com/connect?response_type=code_and_token&client_id=client&redirect_uri=http://come.back.to/me&display=popup")
+        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :display => "popup")).to eq("#{base_url}&display=popup")
       end
 
       it "generates a authorize_url and include the passed state parameter" do
-        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :state => "hell&yeah")).to eq("https://soundcloud.com/connect?response_type=code_and_token&client_id=client&redirect_uri=http://come.back.to/me&state=hell%26yeah")
+        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :state => "hell&yeah")).to eq("#{base_url}&state=hell%26yeah")
       end
 
       it "generates a authorize_url and include the passed scope parameter" do
-        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :scope => "non-expiring")).to eq("https://soundcloud.com/connect?response_type=code_and_token&client_id=client&redirect_uri=http://come.back.to/me&scope=non-expiring")
+        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :scope => "non-expiring")).to eq("#{base_url}&scope=non-expiring")
       end
 
       it "generates a authorize_url and include the passed scope and state parameter" do
-        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :scope => "non-expiring", :state => "blub")).to eq("https://soundcloud.com/connect?response_type=code_and_token&client_id=client&redirect_uri=http://come.back.to/me&state=blub&scope=non-expiring")
+        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :scope => "non-expiring", :state => "blub")).to eq("#{base_url}&state=blub&scope=non-expiring")
+      end
+
+      it "generates a authorize_url and include the passed PKCE challenge" do
+        expect(subject.authorize_url(:redirect_uri => "http://come.back.to/me", :code_challenge => "chal", :state => "blub")).to eq("#{base_url}&code_challenge=chal&code_challenge_method=S256&state=blub")
+      end
+
+      it "does not store the PKCE challenge as an option" do
+        subject.authorize_url(:redirect_uri => "http://come.back.to/me", :code_challenge => "chal")
+        expect(subject.options).not_to include(:code_challenge)
       end
     end
 
@@ -188,11 +199,7 @@ describe SoundCloud do
     end
 
     it "raises a response error when exchanging token results in 401" do
-      stub_request(:post, "https://api.soundcloud.com/oauth2/token").
-        with(:body => {:grant_type => "client_credentials", :client_id => "x", :client_secret => "bang"}).
-        to_return(:status => 200, :body => '{"access_token":"ac","refresh_token":"as"}', :headers => {:content_type => "application/json"})
-
-      stub_request(:post, "https://api.soundcloud.com/oauth2/token").
+      stub_request(:post, "https://secure.soundcloud.com/oauth/token").
         with(:body => {:grant_type => "refresh_token", :refresh_token => "as", :client_id => "x", :client_secret => "bang"}).
         to_return(:status => 401, :body => '{error: "invalid_client"}', :headers => {:content_type => "application/json"})
 
@@ -201,75 +208,82 @@ describe SoundCloud do
       end.to raise_error(SoundCloud::ResponseError)
     end
 
+    it "raises an argument error when exchanging a code without a code_verifier" do
+      expect do
+        SoundCloud.new(:client_id => 'x', :client_secret => 'bang').exchange_token(:redirect_uri => 'http://somewhere.com/bla', :code => 'pass')
+      end.to raise_error(ArgumentError)
+    end
 
     context "when initialized with client_id, client_secret" do
-      let(:fake_token_response){{'access_token' => 'ac', 'expires_in' => 3600, 'scope' => "*", 'refresh_token' => 'ref'}}
-      before do
-        allow(fake_token_response).to receive(:success?).and_return(true)
-        stub_request(:post, "https://api.soundcloud.com/oauth2/token").
-          with(:body => {:grant_type => "client_credentials", :client_id => "client", :client_secret => "secret"}).
-          to_return(:status => 200, :body => '{"access_token":"ac","refresh_token":null}', :headers => {:content_type => "application/json"})
+      let(:token_url) { "https://secure.soundcloud.com/oauth/token" }
+      let(:token_response) do
+        {:status => 200, :body => '{"access_token":"ac","expires_in":3600,"scope":"*","refresh_token":"ref"}', :headers => {:content_type => "application/json"}}
       end
+      let(:form_headers) { {'Content-Type' => 'application/x-www-form-urlencoded', 'Accept' => 'application/json; charset=utf-8'} }
 
       subject { SoundCloud.new(:client_id => 'client', :client_secret => 'secret') }
 
-      it "stores the passed options" do
-        allow(subject.class).to receive(:post).and_return(fake_token_response)
-        subject.exchange_token(:refresh_token => 'refresh')
+      it "does not request a token on initialize" do
+        subject
+        expect(WebMock).not_to have_requested(:post, token_url)
+        expect(subject.access_token).to be_nil
+      end
+
+      it "requests an app token with HTTP Basic auth when only client credentials are present" do
+        stub_request(:post, token_url).
+          with(:basic_auth => ['client', 'secret'], :body => {:grant_type => 'client_credentials'}, :headers => form_headers).
+          to_return(token_response)
+        subject.exchange_token
+        expect(subject.access_token).to eq('ac')
         expect(subject.refresh_token).to eq('ref')
       end
 
-      it "calls authorize endpoint to exchange token and store them when refresh token is passed" do
-        allow(subject.class).to receive(:post)
-        expect(SoundCloud::Client).to receive(:post).with('https://api.soundcloud.com/oauth2/token', :query => {
-          :grant_type    => 'refresh_token',
-          :refresh_token => 'refresh',
-          :client_id     => 'client',
-          :client_secret => 'secret'
-        }).and_return(fake_token_response)
+      it "posts the refresh token as a form body and stores the rotated tokens" do
+        stub_request(:post, token_url).
+          with(:body => {:grant_type => 'refresh_token', :refresh_token => 'refresh', :client_id => 'client', :client_secret => 'secret'}, :headers => form_headers).
+          to_return(token_response)
         subject.exchange_token(:refresh_token => 'refresh')
         expect(subject.access_token).to eq('ac')
         expect(subject.refresh_token).to eq('ref')
       end
 
-      it "calls authorize endpoint to exchange token and store them when credentials are passed" do
-        subject
-        expect(SoundCloud::Client).to receive(:post).with('https://api.soundcloud.com/oauth2/token', :query => {
-          :grant_type    => 'password',
-          :username      => 'foo@bar.com',
-          :password      => 'pass',
-          :client_id     => 'client',
-          :client_secret => 'secret',
-        }).and_return(fake_token_response)
+      it "posts credentials as a form body when username and password are passed" do
+        stub_request(:post, token_url).
+          with(:body => {:grant_type => 'password', :username => 'foo@bar.com', :password => 'pass', :client_id => 'client', :client_secret => 'secret'}, :headers => form_headers).
+          to_return(token_response)
         subject.exchange_token(:username => 'foo@bar.com', :password => 'pass')
         expect(subject.access_token).to eq('ac')
         expect(subject.refresh_token).to eq('ref')
       end
 
-      it "calls authorize endpoint to exchange token and store them when code and redirect_uri are passed" do
-        expect(subject.class).to receive(:post).with('https://api.soundcloud.com/oauth2/token', :query => {
-          :grant_type    => 'authorization_code',
-          :redirect_uri  => 'http://somewhere.com/bla',
-          :code          => 'pass',
-          :client_id     => 'client',
-          :client_secret => 'secret',
-        }).and_return(fake_token_response)
-        subject.exchange_token(:redirect_uri => 'http://somewhere.com/bla', :code => 'pass')
+      it "posts the code and code_verifier when code and redirect_uri are passed" do
+        stub_request(:post, token_url).
+          with(:body => {
+            :grant_type    => 'authorization_code',
+            :redirect_uri  => 'http://somewhere.com/bla',
+            :code          => 'pass',
+            :code_verifier => 'verifier',
+            :client_id     => 'client',
+            :client_secret => 'secret',
+          }, :headers => form_headers).
+          to_return(token_response)
+        subject.exchange_token(:redirect_uri => 'http://somewhere.com/bla', :code => 'pass', :code_verifier => 'verifier')
         expect(subject.access_token).to eq('ac')
         expect(subject.refresh_token).to eq('ref')
+        expect(subject.options).not_to include(:code, :code_verifier)
       end
 
       it "calls the on_exchange_token callback if it refreshes a token" do
-        allow(subject.class).to receive(:post).and_return(fake_token_response)
+        stub_request(:post, token_url).to_return(token_response)
         called = false
         subject.on_exchange_token{|soundcloud| expect(soundcloud).to eq(subject); called = true}
-        subject.exchange_token(:username => 'foo@bar.com', :password => 'pass')
+        subject.exchange_token(:refresh_token => 'refresh')
         expect(called).to be true
       end
 
       it "sets expires_at based on expire_in response" do
-        allow(subject.class).to receive(:post).and_return(fake_token_response)
-        subject.exchange_token(:username => 'foo@bar.com', :password => 'pass')
+        stub_request(:post, token_url).to_return(token_response)
+        subject.exchange_token(:refresh_token => 'refresh')
         expect(subject.expires_at.to_i).to eq((Time.now + 3600).to_i)
       end
     end
@@ -316,7 +330,7 @@ describe SoundCloud do
             with(:query => {:format => "json"}, :headers => { 'Authorization' => 'OAuth ac' }).
             to_return(:status => 401, :body => '{"error": "invalid_grant"}', :headers => {:content_type => "application/json"})
 
-          stub_request(:post, "https://api.soundcloud.com/oauth2/token").
+          stub_request(:post, "https://secure.soundcloud.com/oauth/token").
             with(:body => {:grant_type => "refresh_token", :refresh_token => "ce", :client_id => "client", :client_secret => "sect"}).
             to_return(:body => '{"access_token":"new_access_token","expires_in":3600,"scope":null,"refresh_token":"04u7h-r3fr35h-70k3n"}', :headers => {:content_type => "application/json"})
 
